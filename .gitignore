@@ -6,3 +6,7 @@ __pycache__/
 node_modules/
 dist/
 .env*
+
+# Local pytest working directories
+/pytest-of-*/
+/pytest-current
