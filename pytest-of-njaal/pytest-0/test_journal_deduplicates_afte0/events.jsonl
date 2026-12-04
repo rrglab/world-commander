@@ -1,0 +1,2 @@
+{"event": {"context_refs": [], "event": "submitted", "iteration": 0, "state": "QUEUED"}, "index": 0, "job_id": "goal-a"}
+{"event": {"event": "continue", "iteration": 0, "state": "REPLANNING"}, "index": 1, "job_id": "goal-a"}

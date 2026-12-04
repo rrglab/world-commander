@@ -1,0 +1,1 @@
+Read README.md. Run the documented tests before changes. Keep examples synthetic. Do not introduce credentials, private data, production endpoints or private research. Preserve the distinction between evidence, authorization and verified outcomes.
