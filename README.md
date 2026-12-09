@@ -18,3 +18,69 @@ python -m pytest -q
 ```
 
 Tests include runnable synthetic jobs. AI agents: start with [AGENTS.md](AGENTS.md). MIT.
+
+## Intelligence Yield — subscription-aware continuation
+
+Use available AI subscription capacity across qualified models, instead of
+starting over when one quota is exhausted.
+
+- Group models by their actual shared quota pool (including multiple windows).
+- Rank eligible models by measured task acceptance and scarce quota consumption.
+- Compare subscription portfolios against measured monthly demand and budget.
+- Persist job objective, minimum quality and portable checkpoints in SQLite.
+- On a confirmed usage limit, defer the exhausted pool; the next scheduler tick
+  can continue with a different qualified pool. Resume the original pool after
+  a known reset and fresh observation. Unknown reset requires reconciliation.
+- Never replay unresolved effects or count a provider's completion claim as
+  independent verification.
+
+`intelligence_yield.py` is a dependency-free Python 3.11+ toolkit, not a model
+proxy. It exposes `rank`, `recommend_stack`, `Continuation`,
+`antigravity_pools` (supported `agy usage --json` output), and `codex_pool`
+(sanitized Codex usage observations supplied by the caller).
+
+Example (synthetic capacity and adapter, no network access):
+
+```python
+from intelligence_yield import Continuation, Pool, Window, Route
+
+now = 1000
+pools = {
+    "a": Pool("a", now, (Window(.8, 2000),), True),
+    "b": Pool("b", now, (Window(.5, 2000),), True),
+}
+routes = [
+    Route("model-a", "a", "code", .9, (.1,), True, "demo"),
+    Route("model-b", "b", "code", .9, (.1,), True, "demo"),
+]
+runner = Continuation("demo.sqlite")
+runner.submit("job-1", "Complete artifact", {"step": 0},
+              task="code", minimum_acceptance=.8)
+
+def execute(route, objective, checkpoint):
+    if route.pool_id == "a":
+        return {"status": "usage_limit", "safe_to_resume": True,
+                "checkpoint": {"step": 1}, "retry_at": 2000}
+    return {"status": "complete", "artifact": checkpoint}
+
+def verify(objective, result):
+    return result["artifact"] == {"step": 1}
+
+for tick in (1000, 1001):
+    print(runner.step("job-1", "code", .8, routes, pools, tick, execute, verify))
+runner.close()
+```
+
+The example illustrates continuation only; its verifier and quota numbers are
+fixtures. In production, supply measured acceptance, trusted fresh observations,
+explicit included-only billing confirmation, and authorized executor/verifier
+callbacks. Persist checkpoint artifacts outside the repository; serialize dispatch
+per shared quota pool or supply an external reservation mechanism. The toolkit
+does not purchase subscriptions, create accounts, bypass quotas, verify billing
+or grant execution authority. A crashed RUNNING job requires external effect
+reconciliation; an unknown reset is deliberately not retried automatically.
+The subscription optimizer expects independent capacity allocations, not
+advertised tokens or overlapping quota pools.
+
+Inspired by [Sleepytoken](https://github.com/erkamyaman/sleepytoken).
+Implementation is separate, MIT-licensed as part of World Commander.
