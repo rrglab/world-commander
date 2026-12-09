@@ -84,3 +84,25 @@ advertised tokens or overlapping quota pools.
 
 Inspired by [Sleepytoken](https://github.com/erkamyaman/sleepytoken).
 Implementation is separate, MIT-licensed as part of World Commander.
+
+### Live subscription text adapter
+
+`subscription_runner.py` connects the durable Continuation engine to
+[JevRouter subscription ranking](https://github.com/rrglab/jevrouter) and
+explicit model selections via the Antigravity or Codex CLI. Supply a trusted,
+caller-approved **public-text** contract with independent exact expected outputs,
+measured task-fit benchmarks and quota estimates, and a fresh normalized
+JevRouter pool snapshot. Call `tick` with a persistent SQLite path and the local
+JevRouter executable argv. Each tick advances one verified step; previously
+verified outputs and usage receipts survive process restarts and pool changes.
+The Codex path requires a caller-supplied fresh subscription entitlement probe.
+
+Antigravity commands set `useG1Credits=false` and the account model provider
+for the session, explicitly choose the model, and deny command, file, URL and
+MCP tools. See the [CLI quota docs](https://antigravity.google/docs/cli/commands/usage/)
+and [settings](https://antigravity.google/docs/cli-settings/).
+A depleted pool is not invoked. A failed turn with unresolved effects is held,
+not automatically replayed. The adapter is not an OS sandbox, cannot authorize
+private-data egress, and does not yet support arbitrary workspace-write jobs.
+The undersampled `adapter_canary` task class is for operational testing only,
+not evidence of general model quality or subscription economics.
