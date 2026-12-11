@@ -132,8 +132,13 @@ def choose_routes(contract,snapshot,excluded,router_command,now,*,runner=subproc
 
 
 def observe_agy(*,runner=subprocess.run,clock=time.time):
-    p=runner(["agy","--settings",json.dumps(AGY_SETTINGS),"usage","--json"],
-             env=clean_env(),capture_output=True,text=True,timeout=25,check=False)
+    # A failed read-only quota probe is missing evidence, not depletion.
+    # Keep independent provider routes available; never infer quota or retry work.
+    try:
+        p=runner(["agy","--settings",json.dumps(AGY_SETTINGS),"usage","--json"],
+                 env=clean_env(),capture_output=True,text=True,timeout=25,check=False)
+    except (subprocess.TimeoutExpired, OSError):
+        return {}
     if p.returncode:
         return {}
     try:
