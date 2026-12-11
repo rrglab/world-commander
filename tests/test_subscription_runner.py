@@ -110,3 +110,13 @@ def test_codex_known_disabled_capability_warning_is_not_tool_use():
     assert invoke([start,warning,response,done])["status"]=="unknown_effect"
     assert invoke([{"type":"item.completed","item":{"type":"error","message":"unknown"}},start,response,done])["status"]=="unknown_effect"
     assert invoke([start,{"type":"item.completed","item":{"type":"command_execution"}},response,done])["status"]=="unknown_effect"
+
+
+def test_quota_observation_timeout_and_unavailable_cli_are_unknown():
+    import subprocess
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs['timeout'])
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError('agy')
+    assert s.observe_agy(runner=timeout) == {}
+    assert s.observe_agy(runner=unavailable) == {}
