@@ -79,3 +79,26 @@ def test_separate_completion_proof_is_reported_not_claimed_independent(tmp_path)
     assert event["verification_basis"] == "separate_completion_check_reported"
     assert event["criteria_present"] is True
     assert event["evidence"] == evidence
+
+
+def test_goal_verifier_cannot_overwrite_terminal_budget_stop(tmp_path):
+    store=universal.DiskJobStore(tmp_path)
+    spec=universal.Job("budget-a","Deliver","agent://test",(),(),{},budget={"max_cost":1})
+    store.create(universal.PersistentJob(spec))
+    def execute(current):
+        current.charge(2)
+        return "complete"
+    worker=obs.GoalWorker(execute,lambda *_:obs.StepVerdict("COMPLETE",evidence="test"))
+    assert universal.JobScheduler(store,worker).tick()==1
+    assert store.get("budget-a").state=="BUDGET_EXHAUSTED"
+
+
+def test_executor_done_claim_does_not_skip_verifier(tmp_path):
+    store=universal.DiskJobStore(tmp_path)
+    store.create(universal.PersistentJob(job()))
+    def execute(current):
+        current.transition("DONE","executor_claim")
+        return "unverified"
+    worker=obs.GoalWorker(execute,lambda *_:obs.StepVerdict("CONTINUE"))
+    assert universal.JobScheduler(store,worker).tick()==1
+    assert store.get("goal-a").state=="REPLANNING"

@@ -31,7 +31,11 @@ class GoalWorker:
 
     def __call__(self, job):
         result = self.executor(job)
+        if job.state in universal.TERMINAL_JOB_STATES - {"DONE"}:
+            return
         verdict = self.verifier(job, result)
+        if job.state in universal.TERMINAL_JOB_STATES - {"DONE"}:
+            return
         if not isinstance(verdict, StepVerdict):
             raise TypeError("verifier must return StepVerdict")
         if verdict.status == "CONTINUE":

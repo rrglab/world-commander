@@ -17,6 +17,14 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
+The scheduler resolves submitted context references before each worker iteration.
+Supply `context_resolver` to `JobScheduler`; unresolved references leave the job
+undispatched. Workers receive the resolved values in `job.resolved_contexts`
+(in memory only). Resume and event append operations do not replace a claimed
+snapshot: resume returns `BUSY`, and append raises a retryable busy error.
+A persisted EXECUTING state, worker exception or missing worker outcome is
+held as UNKNOWN_EFFECT for reconciliation, not automatically replayed.
+
 Tests include runnable synthetic jobs. AI agents: start with [AGENTS.md](AGENTS.md). MIT.
 
 ## Intelligence Yield — subscription-aware continuation

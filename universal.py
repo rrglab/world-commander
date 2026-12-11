@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import json, os, tempfile, threading, fcntl
 
@@ -28,6 +29,7 @@ class PersistentJob:
     events: list[dict] | None = None
     artifacts: list[str] | None = None
     effects: list[str] | None = None
+    resolved_contexts: tuple = field(default=(), init=False, repr=False)
 
     def __post_init__(self):
         self.events=[] if self.events is None else self.events
@@ -98,6 +100,26 @@ class SubmittedJob:
     job: Job
     context_refs: tuple[ContextRef, ...] = ()
 
+def resolve_contexts(job: PersistentJob, resolver):
+    """Resolve explicit references before dispatch; None means unavailable."""
+    submitted = next((event for event in job.events if event.get("event") == "submitted"), None)
+    refs = (submitted or {}).get("context_refs", [])
+    if not refs:
+        return ()
+    if resolver is None:
+        return None
+    contexts = []
+    try:
+        for ref in refs:
+            context = resolver(ContextRef(**ref))
+            if context is None:
+                return None
+            contexts.append(context)
+    except (LookupError, ValueError, OSError, TypeError):
+        return None
+    return tuple(contexts)
+
+
 class JobStore:
     """Persistence boundary; daemon implementations must durably store snapshots/events."""
     def put(self, job: PersistentJob) -> None:
@@ -141,28 +163,24 @@ class PersistentRuntime:
         return self.status(job_id)
 
     def resume_job(self, job_id: str) -> dict:
-        job=self.store.get(job_id)
-        policy=resume_policy(job)
-        if policy!="CONTINUE":
-            return self.status(job_id) | {"resume_policy":policy}
-        # Context is explicit and must be resolved before work can resume.
-        submitted = next((event for event in job.events if event.get("event") == "submitted"), None)
-        refs = (submitted or {}).get("context_refs", [])
-        contexts = []
-        if refs:
-            if self.context_resolver is None:
+        # Share the scheduler's claim lock; never write an active job's snapshot.
+        claim = self.store.claim(job_id) if hasattr(self.store, "claim") else nullcontext(True)
+        with claim as acquired:
+            if not acquired:
+                return self.status(job_id) | {"resume_policy": "BUSY"}
+            job = self.store.get(job_id)
+            if job.state == "EXECUTING":
+                job.transition("UNKNOWN_EFFECT", "interrupted_iteration")
+                self.store.put(job)
+            policy = resume_policy(job)
+            if policy != "CONTINUE":
+                return self.status(job_id) | {"resume_policy": policy}
+            contexts = resolve_contexts(job, self.context_resolver)
+            if contexts is None:
                 return self.status(job_id) | {"resume_policy": "WAIT_FOR_CONTEXT"}
-            try:
-                for ref in refs:
-                    context = self.context_resolver(ContextRef(**ref))
-                    if context is None:
-                        raise ValueError("unresolved context")
-                    contexts.append(context)
-            except (LookupError, ValueError, OSError, KeyError):
-                return self.status(job_id) | {"resume_policy": "WAIT_FOR_CONTEXT"}
-        job.checkpoint("resumed")
-        self.store.put(job)
-        return self.status(job_id) | {"resume_policy":"CONTINUE", "contexts": contexts}
+            job.checkpoint("resumed")
+            self.store.put(job)
+            return self.status(job_id) | {"resume_policy": "CONTINUE", "contexts": list(contexts)}
 
     def status(self, job_id: str) -> dict:
         job=self.store.get(job_id)
@@ -233,73 +251,107 @@ class DiskJobStore(JobStore):
         if not safe or safe!=job_id: raise ValueError("invalid job_id")
         return self.root/f"{safe}.json"
 
-    def put(self,job):
-        path=self._path(job.spec.job_id)
-        payload=json.dumps(_job_to_dict(job),sort_keys=True,separators=(",",":"))
-        with self.lock:
-            fd,tmp=tempfile.mkstemp(prefix=path.name+".",dir=self.root)
+    @contextmanager
+    def claim(self, job_id):
+        lock_path = self._path(job_id).with_suffix(".lock")
+        with open(lock_path, "a+b") as lock:
             try:
-                with os.fdopen(fd,"w") as out:
-                    out.write(payload); out.flush(); os.fsync(out.fileno())
-                os.replace(tmp,path)
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
             finally:
-                if os.path.exists(tmp): os.unlink(tmp)
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+    def _sync_directory(self):
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _write_snapshot(self, job, *, create=False):
+        path = self._path(job.spec.job_id)
+        payload = json.dumps(_job_to_dict(job), sort_keys=True, separators=(",", ":"))
+        with self.lock:
+            fd, tmp = tempfile.mkstemp(prefix=path.name+".", dir=self.root)
+            try:
+                with os.fdopen(fd, "w") as out:
+                    out.write(payload)
+                    out.flush()
+                    os.fsync(out.fileno())
+                if create:
+                    # Publish a complete snapshot without replacing an existing job.
+                    try:
+                        os.link(tmp, path)
+                    except FileExistsError as exc:
+                        raise ValueError("job_id already exists") from exc
+                else:
+                    os.replace(tmp, path)
+                self._sync_directory()
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+
+    def put(self, job):
+        """Replace snapshot; concurrent read-modify-write callers must hold claim()."""
+        self._write_snapshot(job)
 
     def create(self, job):
-        """Atomic create across independent client processes; never replace a job."""
-        path=self._path(job.spec.job_id)
-        payload=json.dumps(_job_to_dict(job),sort_keys=True,separators=(",",":"))
-        try:
-            fd=os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError as exc:
-            raise ValueError("job_id already exists") from exc
-        with os.fdopen(fd, "w") as out:
-            out.write(payload)
-            out.flush()
-            os.fsync(out.fileno())
+        self._write_snapshot(job, create=True)
 
     def get(self,job_id):
         with self.lock:
             return _job_from_dict(json.loads(self._path(job_id).read_text()))
 
     def append_event(self,job_id,event):
-        job=self.get(job_id); job.events.append(event); self.put(job)
+        with self.claim(job_id) as acquired:
+            if not acquired:
+                raise RuntimeError("job busy; event not appended")
+            job=self.get(job_id); job.events.append(event); self.put(job)
 
     def list_ids(self):
         return tuple(p.stem for p in sorted(self.root.glob("*.json")))
 
 class JobScheduler:
     """Restart-safe bounded scheduler. Worker callback performs one governed iteration."""
-    def __init__(self, store: DiskJobStore, worker, poll_seconds=1.0):
+    def __init__(self, store: DiskJobStore, worker, poll_seconds=1.0, *, context_resolver=None):
         self.store=store; self.worker=worker; self.poll_seconds=poll_seconds; self.stop_event=threading.Event()
+        self.context_resolver=context_resolver
 
     def tick(self):
         progressed=0
         for job_id in self.store.list_ids():
-            lock_path=self.store._path(job_id).with_suffix(".lock")
-            with open(lock_path,"a+b") as lock:
-                try:
-                    fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
+            with self.store.claim(job_id) as acquired:
+                if not acquired:
                     continue
-                try:
-                    job=self.store.get(job_id)
-                    if resume_policy(job)!="CONTINUE": continue
-                    if job.state=="EXECUTING" and job.events and job.events[-1].get("event")=="iteration_claimed":
-                        job.transition("UNKNOWN_EFFECT","interrupted_iteration")
-                        self.store.put(job)
-                        continue
-                    if not job.next_iteration():
-                        self.store.put(job); continue
-                    job.transition("EXECUTING","iteration_claimed")
+                job = self.store.get(job_id)
+                if resume_policy(job) != "CONTINUE":
+                    continue
+                if job.state == "EXECUTING":
+                    job.transition("UNKNOWN_EFFECT", "interrupted_iteration")
                     self.store.put(job)
-                    try:
-                        self.worker(job)
-                    except Exception as exc:
-                        job.transition("FAILED","worker_exception",error=str(exc))
-                    self.store.put(job); progressed+=1
-                finally:
-                    fcntl.flock(lock,fcntl.LOCK_UN)
+                    continue
+                contexts = resolve_contexts(job, self.context_resolver)
+                if contexts is None:
+                    continue
+                job.resolved_contexts = contexts
+                if not job.next_iteration():
+                    self.store.put(job)
+                    continue
+                job.transition("EXECUTING", "iteration_claimed")
+                self.store.put(job)
+                try:
+                    self.worker(job)
+                except Exception as exc:
+                    job.transition("UNKNOWN_EFFECT", "worker_exception", error=str(exc))
+                else:
+                    if job.state == "EXECUTING":
+                        job.transition("UNKNOWN_EFFECT", "worker_outcome_missing")
+                self.store.put(job)
+                progressed += 1
         return progressed
 
     def run_forever(self):

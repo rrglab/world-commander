@@ -164,3 +164,94 @@ def test_dyade_resolver_failure_does_not_resume(tmp_path):
     assert rt.get_job(job.job_id)["events"]==1
 
 
+
+def test_scheduler_waits_for_required_context_and_passes_resolved_context(tmp_path):
+    store=universal.DiskJobStore(tmp_path)
+    universal.PersistentRuntime(store).submit_job(universal.SubmittedJob(
+        _night_job(),(universal.ContextRef("example","required","v1"),)))
+    calls=[]
+    def worker(job):
+        calls.append(job.resolved_contexts)
+        universal.runtime_action(job,"done")
+    assert universal.JobScheduler(store,worker).tick()==0
+    assert store.get("night-1").iteration==0
+    assert calls==[]
+    def resolve(ref):
+        assert ref.version=="v1"
+        return {"value":42}
+    assert universal.JobScheduler(store,worker,context_resolver=resolve).tick()==1
+    assert calls==[({"value":42},)]
+    assert store.get("night-1").state=="DONE"
+
+
+def test_resume_cannot_replace_active_scheduler_claim(tmp_path):
+    import threading
+    store=universal.DiskJobStore(tmp_path)
+    rt=universal.PersistentRuntime(store)
+    rt.submit_job(universal.SubmittedJob(_night_job()))
+    started=threading.Event(); release=threading.Event()
+    def worker(job):
+        started.set()
+        assert release.wait(5)
+        universal.runtime_action(job,"done")
+    thread=threading.Thread(target=universal.JobScheduler(store,worker).tick)
+    thread.start()
+    try:
+        assert started.wait(5)
+        assert rt.resume_job("night-1")["resume_policy"]=="BUSY"
+        with pytest.raises(RuntimeError,match="busy"):
+            store.append_event("night-1",{"event":"external"})
+        assert store.get("night-1").events[-1]["event"]=="iteration_claimed"
+    finally:
+        release.set()
+        thread.join(5)
+    assert store.get("night-1").state=="DONE"
+
+
+def test_interrupted_claim_with_additional_event_is_not_replayed(tmp_path):
+    store=universal.DiskJobStore(tmp_path)
+    job=universal.PersistentJob(_night_job())
+    job.next_iteration()
+    job.transition("EXECUTING","iteration_claimed")
+    job.checkpoint("progress")
+    store.create(job)
+    calls=[]
+    assert universal.PersistentRuntime(store).resume_job("night-1")["resume_policy"]=="OBSERVE_ONLY"
+    assert universal.JobScheduler(store,lambda j:calls.append(j)).tick()==0
+    assert not calls
+    assert store.get("night-1").state=="UNKNOWN_EFFECT"
+
+
+def test_worker_without_outcome_or_with_exception_is_not_replayed(tmp_path):
+    for i, worker in enumerate((lambda j:None, lambda j: (_ for _ in ()).throw(RuntimeError("interrupted")))):
+        store=universal.DiskJobStore(tmp_path/str(i))
+        store.create(universal.PersistentJob(_night_job()))
+        scheduler=universal.JobScheduler(store,worker)
+        assert scheduler.tick()==1
+        assert store.get("night-1").state=="UNKNOWN_EFFECT"
+        assert scheduler.tick()==0
+
+
+def test_atomic_create_rejects_duplicate_and_leaves_no_partial_file(tmp_path):
+    store=universal.DiskJobStore(tmp_path)
+    job=universal.PersistentJob(_night_job())
+    store.create(job)
+    before=store._path("night-1").read_bytes()
+    with pytest.raises(ValueError,match="already exists"):
+        store.create(job)
+    assert store._path("night-1").read_bytes()==before
+    assert store.list_ids()==("night-1",)
+
+
+def test_create_publishes_only_after_file_sync(tmp_path,monkeypatch):
+    import os
+    store=universal.DiskJobStore(tmp_path)
+    sync=os.fsync
+    observed=[]
+    def check(fd):
+        observed.append(store._path("night-1").exists())
+        return sync(fd)
+    monkeypatch.setattr(universal.os,"fsync",check)
+    store.create(universal.PersistentJob(_night_job()))
+    assert observed==[False,True]
+    assert store.get("night-1").state=="QUEUED"
