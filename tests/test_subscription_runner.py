@@ -120,3 +120,24 @@ def test_quota_observation_timeout_and_unavailable_cli_are_unknown():
         raise FileNotFoundError('agy')
     assert s.observe_agy(runner=timeout) == {}
     assert s.observe_agy(runner=unavailable) == {}
+
+
+def test_admitted_model_turn_has_no_arbitrary_wall_clock_cutoff():
+    import subprocess
+    pool=Pool('codex',NOW,(Window(.8,2000),Window(.8,5000)),True)
+    route=Route('codex','codex','canary',1,(.1,.1),True,'fixture')
+    calls=[]
+    times=iter([NOW,NOW,NOW+130])
+    def run(cmd,**kw):
+        calls.append(cmd)
+        assert kw.get('timeout') is None
+        events=[{'type':'turn.started'}, {'type':'item.completed','item':{'type':'agent_message','text':'42'}}, {'type':'turn.completed','usage':{'output_tokens':1}}]
+        return SimpleNamespace(returncode=0,stdout='\n'.join(map(json.dumps,events)))
+    result=s.invoke_text('gpt-6.2-sol','public',route,runner=run,clock=lambda:next(times),codex_probe=lambda:pool)
+    assert result['status']=='success' and result['receipt']['duration_seconds']==130
+    assert len(calls)==1
+    def interrupted(*a,**kw):
+        calls.append(a)
+        raise subprocess.TimeoutExpired(a[0],130)
+    assert s.invoke_text('gpt-6.2-sol','public',route,runner=interrupted,clock=lambda:NOW,codex_probe=lambda:pool)=={'status':'unknown_effect','reason':'transport_timeout'}
+    assert len(calls)==2

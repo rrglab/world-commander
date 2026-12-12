@@ -176,9 +176,16 @@ def invoke_text(model,prompt,route,*,runner=subprocess.run,clock=time.time,codex
         return {"status":"unknown_effect","reason":"insufficient_or_stale_quota"}
     start=clock()
     with tempfile.TemporaryDirectory(prefix="subscription-text-") as tmp:
-        p=runner(cmd,input=prompt if route.pool_id=="codex" else None,
-                 cwd=tmp,env=clean_env(),capture_output=True,text=True,
-                 timeout=75,check=False)
+        # A model turn is not a read-only quota probe. Let the admitted turn
+        # finish; elapsed time alone is not a provider failure or retry signal.
+        # The owner can still cancel the enclosing execution. Preserve unknown
+        # outcomes if the transport itself reports an interruption.
+        try:
+            p=runner(cmd,input=prompt if route.pool_id=="codex" else None,
+                     cwd=tmp,env=clean_env(),capture_output=True,text=True,
+                     check=False)
+        except subprocess.TimeoutExpired:
+            return {"status":"unknown_effect","reason":"transport_timeout"}
         if any(Path(tmp).iterdir()):
             return {"status":"unknown_effect","reason":"unexpected_workspace_effect"}
     if route.pool_id=="codex":
