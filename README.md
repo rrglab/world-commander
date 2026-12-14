@@ -25,7 +25,7 @@ snapshot: resume returns `BUSY`, and append raises a retryable busy error.
 A persisted EXECUTING state, worker exception or missing worker outcome is
 held as UNKNOWN_EFFECT for reconciliation, not automatically replayed.
 
-Tests include runnable synthetic jobs. AI agents: start with [AGENTS.md](AGENTS.md). MIT.
+Tests include runnable synthetic jobs. AI agents: start with [AGENTS.md](AGENTS.md). [RSAL 1.0](LICENSE), source-available.
 
 ## Intelligence Yield — subscription-aware continuation
 
@@ -91,7 +91,7 @@ The subscription optimizer expects independent capacity allocations, not
 advertised tokens or overlapping quota pools.
 
 Inspired by [Sleepytoken](https://github.com/erkamyaman/sleepytoken).
-Implementation is separate, MIT-licensed as part of World Commander.
+Implementation is separate; prospective rights-controlled additions follow RSAL, while earlier MIT grants remain valid.
 
 ### Live subscription text adapter
 
@@ -114,3 +114,6 @@ not automatically replayed. The adapter is not an OS sandbox, cannot authorize
 private-data egress, and does not yet support arbitrary workspace-write jobs.
 The undersampled `adapter_canary` task class is for operational testing only,
 not evidence of general model quality or subscription economics.
+
+## Licensing (prospective)
+[RSAL 1.0](LICENSE): up to two commercial human users free; from the third a commercial license is required. AI agents do not count. Prior MIT grants remain valid. [Paid subscriptions](https://github.com/rrglab/rrglab/blob/main/COMMERCIAL-SUBSCRIPTION-POLICY.txt).
